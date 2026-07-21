@@ -242,12 +242,13 @@ func Dial(ctx context.Context, xmuxManager *XmuxManager, dialer N.Dialer, dest M
 }
 
 // isRealityTLS returns true when tlsConfig is a REALITY client config.
-// Detection: RealityClientConfig.STDConfig() always returns error;
-// regular TLS/uTLS configs return a valid *tls.Config.
+// Matsuri/sing v0.7 Config uses Config() (*STDConfig, error);
+// RealityClientConfig.Config() always returns an error.
+// (Magnetkopf/sx newer trees renamed this method to STDConfig().)
 func isRealityTLS(tlsConfig tls.Config) bool {
 	if tlsConfig == nil {
 		return false
 	}
-	_, err := tlsConfig.STDConfig()
+	_, err := tlsConfig.Config()
 	return err != nil
 }
