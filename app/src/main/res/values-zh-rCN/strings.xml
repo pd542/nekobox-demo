@@ -381,6 +381,7 @@
     <string name="ssh_public_key">公钥</string>
     <string name="ssh_auth_type_none">无</string>
     <string name="clear_logcat">清空日志</string>
+    <string name="crash_log_saved">崩溃日志已保存到 files/crashes/</string>
     <string name="menu_log">日志</string>
     <string name="menu_tools">工具</string>
     <string name="translate_platform">翻译平台</string>

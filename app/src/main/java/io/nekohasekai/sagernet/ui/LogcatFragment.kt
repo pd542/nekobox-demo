@@ -63,8 +63,23 @@ class LogcatFragment : ToolbarFragment(R.layout.layout_logcat),
     }
 
     private fun reloadSession() {
+        // Prepend last crash dump so "start proxy crash" is visible without export
+        val crashHeader = buildString {
+            val latest = io.nekohasekai.sagernet.utils.CrashHandler.latestCrashFile()
+            if (latest != null) {
+                append("=== Last crash (").append(latest.name).append(") ===\n")
+                try {
+                    // keep UI light: first 24 KiB of dump
+                    val text = latest.readText()
+                    append(if (text.length > 24 * 1024) text.take(24 * 1024) + "\n…(truncated)\n" else text)
+                } catch (e: Exception) {
+                    append("(failed to read crash: ").append(e.message).append(")\n")
+                }
+                append("\n=== neko.log ===\n")
+            }
+        }
         val span = SpannableString(
-            String(SendLog.getNekoLog(50 * 1024))
+            crashHeader + String(SendLog.getNekoLog(50 * 1024))
         )
         var offset = 0
         for (line in span.lines()) {

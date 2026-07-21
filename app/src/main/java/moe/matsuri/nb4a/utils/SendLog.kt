@@ -16,7 +16,7 @@ import java.io.FileOutputStream
 import java.io.IOException
 
 object SendLog {
-    // Create full log and send
+    // Create full log and send (includes persisted crash dumps when present)
     fun sendLog(context: Context, title: String) {
         val logFile = File.createTempFile(
             "$title ",
@@ -25,7 +25,9 @@ object SendLog {
 
         var report = CrashHandler.buildReportHeader()
 
-        report += "Logcat: \n\n"
+        report += "=== Persisted crash logs ===\n\n"
+        report += appendCrashLogsSection()
+        report += "\nLogcat: \n\n"
 
         logFile.writeText(report)
 
@@ -55,6 +57,30 @@ object SendLog {
                     ), context.getString(R.string.abc_shareactionprovider_share_with)
             )
         )
+    }
+
+    /** Text of recent crash-*.txt dumps for export / log screen. */
+    fun appendCrashLogsSection(): String {
+        val files = CrashHandler.listCrashFiles()
+        if (files.isEmpty()) {
+            val latest = CrashHandler.latestCrashFile()
+            return if (latest != null) {
+                "latest.txt (${latest.absolutePath}):\n${latest.readText()}\n"
+            } else {
+                "(no crash dumps under files/crashes/)\n"
+            }
+        }
+        return buildString {
+            for (f in files.take(5)) {
+                append("--- ").append(f.name).append(" (").append(f.absolutePath).append(") ---\n")
+                try {
+                    append(f.readText())
+                } catch (e: Exception) {
+                    append("(read failed: ").append(e.message).append(")")
+                }
+                append("\n\n")
+            }
+        }
     }
 
     // Get log bytes from neko.log

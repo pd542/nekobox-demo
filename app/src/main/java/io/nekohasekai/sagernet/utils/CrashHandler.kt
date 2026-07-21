@@ -12,6 +12,8 @@ import io.nekohasekai.sagernet.ktx.Logs
 import io.nekohasekai.sagernet.ktx.app
 import io.nekohasekai.sagernet.ui.BlankActivity
 import java.io.BufferedReader
+import java.io.File
+import java.io.FileInputStream
 import java.io.IOException
 import java.io.InputStreamReader
 import java.text.SimpleDateFormat
@@ -19,6 +21,13 @@ import java.util.*
 import java.util.regex.Pattern
 
 object CrashHandler : Thread.UncaughtExceptionHandler {
+
+    /** Internal dir: files/crashes/ — survives process death, readable via adb / SendLog */
+    const val CRASH_DIR_NAME = "crashes"
+    const val LATEST_CRASH_NAME = "latest.txt"
+    private const val MAX_CRASH_FILES = 10
+    private const val MAX_NEKO_TAIL_BYTES = 64 * 1024L
+    private const val MAX_LOGCAT_LINES = 400
 
     @Suppress("UNNECESSARY_SAFE_CALL")
     override fun uncaughtException(thread: Thread, throwable: Throwable) {
@@ -35,9 +44,140 @@ object CrashHandler : Thread.UncaughtExceptionHandler {
         } catch (e: Exception) {
         }
 
+        // Persist crash before rebirth — share sheet may be cancelled / skipped
+        try {
+            writeCrashLog(thread, throwable)
+        } catch (e: Exception) {
+            try {
+                Log.e("CrashHandler", "writeCrashLog failed", e)
+            } catch (_: Exception) {
+            }
+        }
+
         ProcessPhoenix.triggerRebirth(app, Intent(app, BlankActivity::class.java).apply {
             putExtra("sendLog", "NB4A Crash")
+            putExtra("hasCrashLog", true)
         })
+    }
+
+    /**
+     * Write a full crash dump under [filesDir]/crashes}/ and a copy under external files
+     * when available. Returns the primary crash file, or null on total failure.
+     */
+    fun writeCrashLog(thread: Thread, throwable: Throwable): File? {
+        val stamp = crashFileStamp()
+        val body = buildString {
+            append(buildReportHeader())
+            append("=== Uncaught exception ===\n")
+            append("Thread: ").append(thread.name)
+            append(" (id=").append(thread.id).append(", state=").append(thread.state).append(")\n")
+            append("Process: ").append(SagerNet.application.process).append("\n\n")
+            append(formatThrowable(throwable))
+            append("\n\n=== neko.log (tail) ===\n")
+            append(readNekoLogTail(MAX_NEKO_TAIL_BYTES))
+            append("\n\n=== logcat (tail) ===\n")
+            append(readLogcatTail(MAX_LOGCAT_LINES))
+        }
+
+        var primary: File? = null
+        val dirs = linkedSetOf<File>()
+        dirs.add(File(SagerNet.application.filesDir, CRASH_DIR_NAME))
+        try {
+            dirs.add(File(SagerNet.application.externalAssets, CRASH_DIR_NAME))
+        } catch (_: Exception) {
+        }
+
+        for (dir in dirs) {
+            try {
+                dir.mkdirs()
+                val file = File(dir, "crash-$stamp.txt")
+                file.writeText(body)
+                File(dir, LATEST_CRASH_NAME).writeText(body)
+                if (primary == null) primary = file
+                pruneOldCrashes(dir)
+            } catch (e: Exception) {
+                try {
+                    Log.e("CrashHandler", "failed writing crash to $dir", e)
+                } catch (_: Exception) {
+                }
+            }
+        }
+        return primary
+    }
+
+    fun crashDir(): File {
+        return File(SagerNet.application.filesDir, CRASH_DIR_NAME).also { it.mkdirs() }
+    }
+
+    fun latestCrashFile(): File? {
+        val candidates = listOf(
+            File(crashDir(), LATEST_CRASH_NAME),
+            try {
+                File(SagerNet.application.externalAssets, "$CRASH_DIR_NAME/$LATEST_CRASH_NAME")
+            } catch (_: Exception) {
+                null
+            },
+        )
+        return candidates.filterNotNull().firstOrNull { it.isFile && it.length() > 0 }
+    }
+
+    fun listCrashFiles(): List<File> {
+        val out = linkedMapOf<String, File>()
+        val dirs = listOfNotNull(
+            crashDir(),
+            try {
+                File(SagerNet.application.externalAssets, CRASH_DIR_NAME)
+            } catch (_: Exception) {
+                null
+            },
+        )
+        for (dir in dirs) {
+            dir.listFiles()
+                ?.filter { it.isFile && it.name.startsWith("crash-") && it.name.endsWith(".txt") }
+                ?.forEach { out.putIfAbsent(it.name, it) }
+        }
+        return out.values.sortedByDescending { it.lastModified() }
+    }
+
+    private fun pruneOldCrashes(dir: File) {
+        val files = dir.listFiles()
+            ?.filter { it.isFile && it.name.startsWith("crash-") && it.name.endsWith(".txt") }
+            ?.sortedByDescending { it.lastModified() }
+            ?: return
+        files.drop(MAX_CRASH_FILES).forEach { runCatching { it.delete() } }
+    }
+
+    private fun readNekoLogTail(max: Long): String {
+        return try {
+            val file = File(SagerNet.application.cacheDir, "neko.log")
+            if (!file.isFile) return "(neko.log missing)"
+            val len = file.length()
+            FileInputStream(file).use { stream ->
+                if (max in 1 until len) stream.skip(len - max)
+                stream.readBytes().toString(Charsets.UTF_8)
+            }
+        } catch (e: Exception) {
+            "(failed to read neko.log: ${e.message})"
+        }
+    }
+
+    private fun readLogcatTail(maxLines: Int): String {
+        return try {
+            val process = Runtime.getRuntime().exec(
+                arrayOf("logcat", "-d", "-t", maxLines.toString(), "-v", "threadtime")
+            )
+            process.inputStream.bufferedReader().use { it.readText() }
+                .ifBlank { "(empty logcat)" }
+        } catch (e: Exception) {
+            "(failed to read logcat: ${e.message})"
+        }
+    }
+
+    @SuppressLint("SimpleDateFormat")
+    private fun crashFileStamp(): String {
+        val df = SimpleDateFormat("yyyyMMdd-HHmmss-SSS", Locale.US)
+        df.timeZone = TimeZone.getTimeZone("UTC")
+        return df.format(Date())
     }
 
     fun formatThrowable(throwable: Throwable): String {
