@@ -1,0 +1,125 @@
+name: Build
+
+# Simple build workflow so GitHub Actions registers reliably.
+# Builds libcore with XHTTP (Magnetkopf/sx) and OSS APKs.
+
+on:
+  push:
+    branches:
+      - master
+      - main
+  pull_request:
+    branches:
+      - master
+      - main
+  workflow_dispatch:
+    inputs:
+      use_xhttp_core:
+        description: "USE_XHTTP_CORE (1=yes, 0=no)"
+        required: false
+        default: "1"
+
+jobs:
+  libcore:
+    name: Native Build (LibCore)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Golang Status
+        run: find buildScript libcore/*.sh | xargs cat | sha1sum > golang_status
+
+      - name: Libcore Status
+        run: git ls-files libcore | xargs cat | sha1sum > libcore_status
+
+      - name: XHTTP Status
+        run: |
+          echo "USE_XHTTP_CORE=${{ github.event.inputs.use_xhttp_core || '1' }}" > xhttp_status
+          cat xhttp_status
+
+      - name: LibCore Cache
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            app/libs/libcore.aar
+          key: libcore-${{ hashFiles('.github/workflows/build.yml', 'golang_status', 'libcore_status', 'xhttp_status') }}
+
+      - name: Install Golang
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.25.x"
+
+      - name: Native Build
+        if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          USE_XHTTP_CORE: ${{ github.event.inputs.use_xhttp_core || '1' }}
+        run: |
+          echo "USE_XHTTP_CORE=$USE_XHTTP_CORE"
+          chmod +x ./run || true
+          ./run lib core
+
+      - name: Upload libcore.aar
+        uses: actions/upload-artifact@v4
+        with:
+          name: libcore-aar
+          path: app/libs/libcore.aar
+          if-no-files-found: error
+
+  build:
+    name: Build OSS APK
+    runs-on: ubuntu-latest
+    needs:
+      - libcore
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download libcore.aar
+        uses: actions/download-artifact@v4
+        with:
+          name: libcore-aar
+          path: app/libs
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Gradle cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.gradle
+          key: gradle-oss-${{ hashFiles('**/*.gradle.kts') }}
+
+      - name: Gradle Build
+        env:
+          BUILD_PLUGIN: none
+        run: |
+          echo "sdk.dir=${ANDROID_HOME}" > local.properties
+          if [ -d "${ANDROID_HOME}/ndk" ]; then
+            NDK_DIR=$(ls -d ${ANDROID_HOME}/ndk/* 2>/dev/null | sort -V | tail -1 || true)
+            if [ -n "$NDK_DIR" ]; then
+              echo "ndk.dir=${NDK_DIR}" >> local.properties
+            fi
+          fi
+          if [ -n "${{ secrets.LOCAL_PROPERTIES }}" ]; then
+            export LOCAL_PROPERTIES="${{ secrets.LOCAL_PROPERTIES }}"
+          fi
+          chmod +x ./run ./gradlew || true
+          ./run init action gradle || true
+          ./gradlew app:assembleOssRelease --stacktrace
+          APK=$(find app/build/outputs/apk -name '*arm64-v8a*.apk' | head -1)
+          APK_DIR=$(dirname "$APK")
+          echo "APK_DIR=$APK_DIR" >> "$GITHUB_ENV"
+          ls -la "$APK_DIR"
+
+      - name: Upload APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: APKs
+          path: ${{ env.APK_DIR }}
+          if-no-files-found: error
