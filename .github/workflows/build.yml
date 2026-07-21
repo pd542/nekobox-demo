@@ -36,6 +36,7 @@ jobs:
       - name: XHTTP Status
         run: |
           echo "USE_XHTTP_CORE=${{ github.event.inputs.use_xhttp_core || '1' }}" > xhttp_status
+          find patches/xhttp -type f | sort | xargs cat | sha1sum >> xhttp_status
           cat xhttp_status
 
       - name: LibCore Cache

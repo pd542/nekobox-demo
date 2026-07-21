@@ -44,22 +44,28 @@ Example sing-box transport JSON produced by the app:
 
 ## Build libcore with XHTTP
 
+`USE_XHTTP_CORE=1` keeps the default **MatsuriDayo/sing-box** pin and applies
+local patches from `patches/xhttp/` (ported client transport from
+[Magnetkopf/sx](https://github.com/Magnetkopf/sx) PR #1).
+
+This avoids swapping the whole core to `Magnetkopf/sx` (go 1.24+ / missing
+`nekoutils`), which breaks `libcore` with `go: updates to go.mod needed; go mod tidy`.
+
 ```bash
 # from repo root
 export USE_XHTTP_CORE=1
 ./run lib core
 ```
 
-Optional overrides:
+What happens:
 
-```bash
-export USE_XHTTP_CORE=1
-export SING_BOX_REPO_XHTTP=https://github.com/Magnetkopf/sx.git
-export COMMIT_SING_BOX_XHTTP=<commit>
-./run lib core
-```
+1. `get_source.sh` clones MatsuriDayo/sing-box @ `COMMIT_SING_BOX`
+2. `apply_xhttp.sh` adds `transport/xhttp` + option/constant wiring
+3. `libcore/build.sh` gomobile-binds as usual
 
-Without `USE_XHTTP_CORE=1`, the project still builds against the default Matsuri sing-box commit (no native xhttp). UI/import still accept xhttp profiles, but the core will reject unknown transport type until you rebuild libcore with XHTTP.
+Without `USE_XHTTP_CORE=1`, the project builds stock Matsuri sing-box (no native xhttp).
+UI/import still accept xhttp profiles, but the core will reject unknown transport type
+until you rebuild libcore with XHTTP.
 
 ## GitHub Actions
 

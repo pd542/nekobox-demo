@@ -29,13 +29,16 @@ jobs:
       - name: Libcore Status
         run: git ls-files libcore | xargs cat | sha1sum > libcore_status
 
+      - name: XHTTP Patch Status
+        run: find patches/xhttp -type f | sort | xargs cat | sha1sum > xhttp_patch_status
+
       - name: LibCore Cache
         id: cache
         uses: actions/cache@v4
         with:
           path: |
             app/libs/libcore.aar
-          key: libcore-xhttp-${{ hashFiles('.github/workflows/build-xhttp.yml', 'golang_status', 'libcore_status') }}
+          key: libcore-xhttp-${{ hashFiles('.github/workflows/build-xhttp.yml', 'golang_status', 'libcore_status', 'xhttp_patch_status') }}
 
       - name: Install Golang
         if: steps.cache.outputs.cache-hit != 'true'
