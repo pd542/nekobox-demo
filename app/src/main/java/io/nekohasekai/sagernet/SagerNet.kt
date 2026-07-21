@@ -59,6 +59,9 @@ class SagerNet : Application(),
         if (isMainProcess || isBgProcess) {
             externalAssets.mkdirs()
             Seq.setContext(this)
+            // Channels must exist before :bg startForeground (Android 8+ / 16 stricter).
+            // Main used to create them only async; bg never created them — race on cold start.
+            updateNotificationChannels()
             Libcore.initCore(
                 process,
                 cacheDir.absolutePath + "/",
@@ -164,23 +167,35 @@ class SagerNet : Application(),
 
         fun updateNotificationChannels() {
             if (Build.VERSION.SDK_INT >= 26) @RequiresApi(26) {
+                // IMPORTANCE_MIN / NONE makes FGS notifications invalid on Android 14+ / OEM skins
+                // (CannotPostForegroundServiceNotificationException / Bad notification for startForeground).
+                // createNotificationChannel() does not raise existing channel importance — must delete first.
+                val serviceImportance = NotificationManager.IMPORTANCE_LOW
+                val serviceChannels = listOf(
+                    "service-vpn" to R.string.service_vpn,
+                    "service-proxy" to R.string.service_proxy,
+                )
+                for ((id, titleRes) in serviceChannels) {
+                    val existing = notification.getNotificationChannel(id)
+                    if (existing != null && existing.importance < serviceImportance) {
+                        notification.deleteNotificationChannel(id)
+                    }
+                    notification.createNotificationChannel(
+                        NotificationChannel(
+                            id,
+                            application.getText(titleRes),
+                            serviceImportance
+                        )
+                    )
+                }
                 notification.createNotificationChannels(
                     listOf(
                         NotificationChannel(
-                            "service-vpn",
-                            application.getText(R.string.service_vpn),
-                            if (Build.VERSION.SDK_INT >= 28) NotificationManager.IMPORTANCE_MIN
-                            else NotificationManager.IMPORTANCE_LOW
-                        ),   // #1355
-                        NotificationChannel(
-                            "service-proxy",
-                            application.getText(R.string.service_proxy),
-                            NotificationManager.IMPORTANCE_LOW
-                        ), NotificationChannel(
                             "service-subscription",
                             application.getText(R.string.service_subscription),
                             NotificationManager.IMPORTANCE_DEFAULT
-                        ), NotificationChannel(
+                        ),
+                        NotificationChannel(
                             "connection-test",
                             application.getText(R.string.connection_test),
                             NotificationManager.IMPORTANCE_DEFAULT

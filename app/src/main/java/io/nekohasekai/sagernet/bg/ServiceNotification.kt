@@ -6,9 +6,11 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.ServiceInfo
 import android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SYSTEM_EXEMPTED
 import android.os.Build
 import android.text.format.Formatter
+import android.util.Log
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -19,6 +21,7 @@ import io.nekohasekai.sagernet.aidl.SpeedDisplayData
 import io.nekohasekai.sagernet.database.DataStore
 import io.nekohasekai.sagernet.database.ProxyEntity
 import io.nekohasekai.sagernet.database.SagerDatabase
+import io.nekohasekai.sagernet.ktx.Logs
 import io.nekohasekai.sagernet.ktx.app
 import io.nekohasekai.sagernet.ktx.getColorAttr
 import io.nekohasekai.sagernet.ktx.runOnMainDispatcher
@@ -112,15 +115,21 @@ class ServiceNotification(
 
     private val showDirectSpeed = DataStore.showDirectSpeed
 
+    private val channelId = channel
+
     private val builder = NotificationCompat.Builder(service as Context, channel)
-        .setWhen(0)
+        .setWhen(System.currentTimeMillis())
         .setTicker(service.getString(R.string.forward_success))
-        .setContentTitle(title)
+        .setContentTitle(title.ifBlank { service.getString(R.string.app_name) })
+        .setContentText(service.getString(R.string.forward_success))
         .setOnlyAlertOnce(true)
+        .setOngoing(true)
         .setContentIntent(SagerNet.configureIntent(service))
         .setSmallIcon(R.drawable.ic_service_active)
         .setCategory(NotificationCompat.CATEGORY_SERVICE)
-        .setPriority(if (visible) NotificationCompat.PRIORITY_LOW else NotificationCompat.PRIORITY_MIN)
+        // MIN priority / silent channel can be rejected as FGS notification on API 34+ / OEM
+        .setPriority(NotificationCompat.PRIORITY_LOW)
+        .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
 
     private val buildLock = Mutex()
 
@@ -137,11 +146,31 @@ class ServiceNotification(
         Theme.apply(service)
         builder.color = service.getColorAttr(R.attr.colorPrimary)
 
-        service.registerReceiver(this, IntentFilter().apply {
-            addAction(Intent.ACTION_SCREEN_ON)
-            addAction(Intent.ACTION_SCREEN_OFF)
-        })
+        // Ensure channels exist in this process before posting FGS notification
+        SagerNet.updateNotificationChannels()
 
+        // Register screen receiver only after FGS is up when possible; keep non-blocking
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                service.registerReceiver(
+                    this,
+                    IntentFilter().apply {
+                        addAction(Intent.ACTION_SCREEN_ON)
+                        addAction(Intent.ACTION_SCREEN_OFF)
+                    },
+                    Context.RECEIVER_NOT_EXPORTED
+                )
+            } else {
+                service.registerReceiver(this, IntentFilter().apply {
+                    addAction(Intent.ACTION_SCREEN_ON)
+                    addAction(Intent.ACTION_SCREEN_OFF)
+                })
+            }
+        } catch (e: Exception) {
+            Logs.w("registerReceiver screen: ${e.message}")
+        }
+
+        // startForeground must run ASAP after startForegroundService (main thread).
         runOnMainDispatcher {
             updateActions()
             show()
@@ -186,24 +215,78 @@ class ServiceNotification(
 
     private suspend fun show() =
         useBuilder {
+            // Re-ensure channel right before posting (OEM can race-delete / user toggled)
+            SagerNet.updateNotificationChannels()
+            val notification = it.build()
+            val svc = service as Service
             try {
                 if (Build.VERSION.SDK_INT >= 34) {
-                    (service as Service).startForeground(
-                        notificationId,
-                        it.build(),
-                        FOREGROUND_SERVICE_TYPE_SYSTEM_EXEMPTED
-                    )
+                    startForegroundCompat(svc, notificationId, notification)
                 } else {
-                    (service as Service).startForeground(notificationId, it.build())
+                    svc.startForeground(notificationId, notification)
                 }
             } catch (e: Exception) {
-                Toast.makeText(
-                    SagerNet.application,
-                    "startForeground: $e",
-                    Toast.LENGTH_LONG
-                ).show()
+                Logs.e("startForeground failed channel=$channelId", e)
+                Log.e("ServiceNotification", "startForeground failed", e)
+                // Last-resort minimal notification (still valid FGS payload)
+                try {
+                    val fallback = NotificationCompat.Builder(svc, channelId)
+                        .setContentTitle(svc.getString(R.string.app_name))
+                        .setContentText(svc.getString(R.string.forward_success))
+                        .setSmallIcon(R.drawable.ic_service_active)
+                        .setOngoing(true)
+                        .setCategory(NotificationCompat.CATEGORY_SERVICE)
+                        .setPriority(NotificationCompat.PRIORITY_LOW)
+                        .build()
+                    if (Build.VERSION.SDK_INT >= 34) {
+                        startForegroundCompat(svc, notificationId, fallback)
+                    } else {
+                        svc.startForeground(notificationId, fallback)
+                    }
+                } catch (e2: Exception) {
+                    Logs.e("startForeground fallback failed", e2)
+                    try {
+                        Toast.makeText(
+                            SagerNet.application,
+                            "startForeground: $e2",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    } catch (_: Exception) {
+                    }
+                }
             }
         }
+
+    /**
+     * Android 14+ requires an FGS type. Prefer systemExempted (VPN / listed apps);
+     * fall back to specialUse if the OEM rejects the first type.
+     */
+    private fun startForegroundCompat(svc: Service, id: Int, notification: android.app.Notification) {
+        if (Build.VERSION.SDK_INT < 34) {
+            svc.startForeground(id, notification)
+            return
+        }
+        try {
+            svc.startForeground(id, notification, FOREGROUND_SERVICE_TYPE_SYSTEM_EXEMPTED)
+            return
+        } catch (e: Exception) {
+            Logs.w("startForeground systemExempted failed: ${e.message}")
+        }
+        // specialUse is allowed with manifest property (Android 14+)
+        val specialUse = try {
+            ServiceInfo::class.java.getField("FOREGROUND_SERVICE_TYPE_SPECIAL_USE").getInt(null)
+        } catch (_: Exception) {
+            0x40000000 // ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+        }
+        try {
+            svc.startForeground(id, notification, specialUse)
+            return
+        } catch (e: Exception) {
+            Logs.w("startForeground specialUse failed: ${e.message}")
+        }
+        // Last: no type (may still work on some OEM builds when type already set in manifest)
+        svc.startForeground(id, notification)
+    }
 
     private suspend fun update() = useBuilder {
         NotificationManagerCompat.from(service as Service).notify(notificationId, it.build())
